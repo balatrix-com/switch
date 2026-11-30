@@ -570,9 +570,13 @@ td strong { color: var(--text); }
 .directory-filter,.directory-filter select { font:inherit; font-size:.75rem; color:var(--text-muted); }
 .directory-filter select { border:0; background:var(--directory); padding:5px 2px; }
 .directory-list { display:grid; gap:4px; margin-top:12px; max-height:calc(100dvh - 294px); overflow:auto; }
-.directory-list button { display:grid; grid-template-columns:34px minmax(0,1fr) 14px; align-items:center; gap:10px; border:1px solid transparent; padding:10px 8px; border-radius:10px; background:none; color:var(--text); text-align:left; cursor:pointer; }
-.directory-list button[aria-pressed="true"] { background:var(--surface); border-color:var(--line); box-shadow:inset 3px 0 var(--brand); }
-.directory-list button:hover { background:var(--surface); }
+.directory-entry { display:grid; grid-template-columns:minmax(0,1fr) 44px; align-items:stretch; border:1px solid transparent; border-radius:10px; }
+.directory-entry[data-selected="true"] { background:var(--surface); border-color:var(--line); box-shadow:inset 3px 0 var(--brand); }
+.directory-entry:hover { background:var(--surface); }
+.directory-entry button { display:grid; grid-template-columns:34px minmax(0,1fr); align-items:center; gap:10px; min-width:0; border:0; padding:10px 8px; background:none; color:var(--text); text-align:left; cursor:pointer; }
+.directory-entry > a { display:grid; place-items:center; min-height:44px; color:var(--text); border-radius:9px; }
+.directory-entry > a:hover { color:var(--brand); background:var(--brand-dim); }
+.directory-entry button:focus-visible,.directory-entry > a:focus-visible { outline:2px solid var(--brand); outline-offset:-2px; }
 .directory-list strong,.directory-list small,.studio-calls small { display:block; }
 .directory-list strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:.86rem; }
 .directory-list small,.studio-calls small { color:var(--text-muted); margin-top:2px; font-size:.74rem; }
@@ -614,7 +618,7 @@ td strong { color: var(--text); }
   .account-directory { padding:14px 16px; border-right:0; border-bottom:1px solid var(--line); }
   .directory-search { margin:10px 0 5px; }
   .directory-list { display:flex; overflow:auto; margin-top:4px; }
-  .directory-list button { width:165px; flex:none; }
+  .directory-entry { width:185px; flex:none; }
   .account-pane { padding:22px 16px; }
   .account-metrics { margin-top:18px; }
   .studio-calls { padding:14px; }

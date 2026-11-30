@@ -1024,11 +1024,15 @@ function CustomersPage({
           <option value="ALL">All statuses</option><option value="ACTIVE">Active</option><option value="INACTIVE">Inactive</option>
         </select></div>
         <div className="directory-list">
-          {customers.map(customer => <button key={customer.id} aria-pressed={selected?.id === customer.id} onClick={() => setParams({customer:customer.id},{replace:true})}>
-            <span className="directory-initial">{customer.name.slice(0,2).toUpperCase()}</span>
-            <span><strong>{customer.name}</strong><small>{customer.accountCode}</small></span>
-            <ChevronRight size={15} />
-          </button>)}
+          {customers.map(customer => <div className="directory-entry" key={customer.id} data-selected={selected?.id === customer.id}>
+            <button type="button" aria-pressed={selected?.id === customer.id} aria-label={`Preview ${customer.name}`} onClick={() => setParams({customer:customer.id},{replace:true})}>
+              <span className="directory-initial">{customer.name.slice(0,2).toUpperCase()}</span>
+              <span><strong>{customer.name}</strong><small>{customer.accountCode}</small></span>
+            </button>
+            <Link to={`/management/customers/${customer.id}/main`} aria-label={`Open ${customer.name} main overview`} title={`Open ${customer.name} main overview`}>
+              <ChevronRight size={15} aria-hidden="true" />
+            </Link>
+          </div>)}
         </div>
       </aside>
       <div className="account-pane">
