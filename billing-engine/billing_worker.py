@@ -15,7 +15,7 @@ import psycopg2
 import redis
 from psycopg2.extras import RealDictCursor, execute_values
 
-from billing_service import rate_call
+from billing_service import RatingError, rate_call
 from cache_manager import CacheReader
 from config import (
     DATABASE_DSN,
@@ -124,6 +124,11 @@ def rate_batch(cache_reader: CacheReader) -> int:
                     
                     # Settlement Logic
                     wallet = wallets.get(cdr["customerId"])
+                    if wallet and result.get("currency") != wallet["currency"]:
+                        raise RatingError(
+                            f"Customer rate card currency {result.get('currency')} does not match "
+                            f"wallet currency {wallet['currency']} for {cdr['customerId']}"
+                        )
                     
                     free_mins_used = 0
                     fiat_debit = Decimal(0)

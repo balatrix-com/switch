@@ -5,6 +5,7 @@ import {
   IsEnum,
   IsISO8601,
   IsInt,
+  Matches,
   IsOptional,
   IsString,
   IsUUID,
@@ -26,6 +27,7 @@ export class CreateRateCardDto {
   @Transform(({ value }) => String(value).trim().toUpperCase())
   @IsString()
   @Length(3, 3)
+  @Matches(/^[A-Z]{3}$/)
   currency!: string;
 
   @IsOptional()
@@ -80,6 +82,7 @@ export class UpdateRateCardDto {
   @Transform(({ value }) => String(value).trim().toUpperCase())
   @IsString()
   @Length(3, 3)
+  @Matches(/^[A-Z]{3}$/)
   currency?: string;
 
   @IsOptional()

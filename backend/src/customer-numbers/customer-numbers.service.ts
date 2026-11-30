@@ -109,8 +109,15 @@ export class CustomerNumbersService {
     dto: UpdateNumberSettingsDto,
   ) {
     if (dto.providerRateCardId) {
-      const card = await this.prisma.rateCard.findFirst({ where: { id: dto.providerRateCardId, type: 'CUSTOMER', isActive: true }, select: { id: true } });
+      const [card, customer] = await Promise.all([
+        this.prisma.rateCard.findFirst({ where: { id: dto.providerRateCardId, type: 'CUSTOMER', isActive: true }, select: { currency: true } }),
+        this.prisma.customer.findUnique({ where: { id: customerId }, select: { currency: true } }),
+      ]);
       if (!card) throw new BadRequestException('Selected DID provider rate card must be an active customer rate card');
+      if (!customer) throw new NotFoundException('Customer not found');
+      if (card.currency !== customer.currency) {
+        throw new BadRequestException(`Rate card currency ${card.currency} must match customer currency ${customer.currency}`);
+      }
     }
     for (const endpointId of [dto.primaryEndpointId, dto.failoverEndpointId]) {
       if (!endpointId) continue;

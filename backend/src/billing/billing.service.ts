@@ -76,8 +76,17 @@ export class BillingService {
   }
 
   async updateRateCard(id: string, dto: UpdateRateCardDto) {
-    await this.getRateCard(id);
+    const existing = await this.getRateCard(id);
     this.validateFlatRates(dto);
+    if (dto.currency && dto.currency !== existing.currency && existing.type === RateCardType.CUSTOMER) {
+      const [customerMappings, didOverrides] = await Promise.all([
+        this.prisma.customerRateCard.count({ where: { rateCardId: id } }),
+        this.prisma.numberSettings.count({ where: { providerRateCardId: id } }),
+      ]);
+      if (customerMappings || didOverrides) {
+        throw new BadRequestException('Remove customer and DID assignments before changing this rate card currency');
+      }
+    }
     try {
       const data = await this.prisma.rateCard.update({
         where: { id },
@@ -126,6 +135,9 @@ export class BillingService {
     ]);
     if (!customer) throw new NotFoundException('Customer not found');
     if (!rateCard) throw new BadRequestException('Select an active CUSTOMER rate card');
+    if (rateCard.currency !== customer.currency) {
+      throw new BadRequestException(`Rate card currency ${rateCard.currency} must match customer currency ${customer.currency}`);
+    }
     const values = this.mappingDates(dto);
     const data = await this.prisma.customerRateCard.upsert({
       where: { customerId },

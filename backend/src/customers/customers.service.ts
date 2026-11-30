@@ -251,7 +251,10 @@ export class CustomersService {
 
 
   async update(id: string, dto: UpdateCustomerDto) {
-    await this.findOne(id);
+    const existing = await this.findOne(id);
+    if (dto.currency && dto.currency !== existing.currency) {
+      throw new BadRequestException('Customer billing currency cannot be changed after creation; existing wallet balances and charges are in the original currency');
+    }
     if (dto.extensionLimit !== undefined) {
       const used = await this.prisma.sipUser.count({
         where: { customerId: id },

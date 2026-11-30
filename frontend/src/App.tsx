@@ -1471,7 +1471,7 @@ function CustomerDetail({
                 <RouteTestConsole customerId={customerId} notify={notify} />
               )}
               {section === "did" && (
-                <CustomerDid customerId={customerId} customerRecordingEnabled={customer.settings?.recordingEnabled ?? false} notify={notify} />
+                <CustomerDid customerId={customerId} customerCurrency={customer.currency || "USD"} customerRecordingEnabled={customer.settings?.recordingEnabled ?? false} notify={notify} />
               )}
               {section === "stats" && <CustomerStats customer={customer} />}
               {section === "cdr" && <CustomerCdr customer={customer} />}
@@ -1628,7 +1628,7 @@ function CustomerPortalPage({
       {selectedCustomerId && <nav className="support-workspace-nav" aria-label="Customer operations">{([['numbers', 'DIDs & Numbers'], ['extensions', 'IP Authentication'], ['normalization', 'Normalization'], ['cdr', 'Call Records'], ['live-calls', 'Live Calls'], ['account', 'Account Settings']] as const).map(([key, label]) => <NavLink key={key} to={`/support/customers/${selectedCustomerId}/${key}`} className={({ isActive }) => isActive ? 'active' : ''}>{label}</NavLink>)}</nav>}
       <DataState loading={resource.loading} error={resource.error} onRetry={resource.reload}>
         {customer && <>
-          {section === "numbers" && <CustomerDid customerId={customer.id} customerRecordingEnabled={customer.settings?.recordingEnabled ?? false} notify={notify} />}
+          {section === "numbers" && <CustomerDid customerId={customer.id} customerCurrency={customer.currency || "USD"} customerRecordingEnabled={customer.settings?.recordingEnabled ?? false} notify={notify} />}
           {section === "extensions" && <CustomerAuth customerId={customer.id} notify={notify} />}
           {section === "normalization" && <CustomerNormalization customer={customer} notify={notify} reloadCustomer={resource.reload} />}
           {section === "cdr" && <CustomerCdr customer={customer} />}
@@ -3838,10 +3838,12 @@ function RoutesTable({
 
 function CustomerDid({
   customerId,
+  customerCurrency,
   customerRecordingEnabled,
   notify,
 }: {
   customerId: string;
+  customerCurrency: string;
   customerRecordingEnabled: boolean;
   notify: (message: string, type?: Toast["type"]) => void;
 }) {
@@ -4050,6 +4052,7 @@ function CustomerDid({
           sipUsers={sipUsers.data?.users || []}
           profiles={profiles.data || []}
           customerId={customerId}
+          customerCurrency={customerCurrency}
           customerRecordingEnabled={customerRecordingEnabled}
           showRecordingControls={showRecordingControls}
           notify={notify}
@@ -4067,6 +4070,7 @@ function CustomerDid({
           sipUsers={sipUsers.data?.users || []}
           profiles={profiles.data || []}
           customerId={customerId}
+          customerCurrency={customerCurrency}
           customerRecordingEnabled={customerRecordingEnabled}
           showRecordingControls={showRecordingControls}
           notify={notify}
@@ -4088,6 +4092,7 @@ function BulkNumberSettingsDrawer({
   sipUsers,
   profiles,
   customerId,
+  customerCurrency,
   showRecordingControls,
   notify,
   onClose,
@@ -4098,6 +4103,7 @@ function BulkNumberSettingsDrawer({
   sipUsers: SipUser[];
   profiles: NormalizationProfile[];
   customerId: string;
+  customerCurrency: string;
   customerRecordingEnabled: boolean;
   showRecordingControls: boolean;
   notify: (message: string, type?: Toast["type"]) => void;
@@ -4206,7 +4212,7 @@ function BulkNumberSettingsDrawer({
               >
                 <option value="">Keep each DID's existing rate card</option>
                 <option value="__inherit__">Use customer default rate card</option>
-                {(rateCards.data || []).filter((card) => card.type === "CUSTOMER" && card.isActive).map((card) => <option key={card.id} value={card.id}>{card.name} · {card.currency} {card.inboundRatePerMinute}/min</option>)}
+                {(rateCards.data || []).filter((card) => card.type === "CUSTOMER" && card.isActive && card.currency === customerCurrency).map((card) => <option key={card.id} value={card.id}>{card.name} · {card.currency} {card.inboundRatePerMinute}/min</option>)}
               </select>
             </Field>
             {rateCards.loading && <p className="full">Loading available rate cards…</p>}
@@ -4376,6 +4382,7 @@ function NumberSettingsDrawer({
   sipUsers,
   profiles,
   customerId,
+  customerCurrency,
   showRecordingControls,
   notify,
   onClose,
@@ -4386,6 +4393,7 @@ function NumberSettingsDrawer({
   sipUsers: SipUser[];
   profiles: NormalizationProfile[];
   customerId: string;
+  customerCurrency: string;
   customerRecordingEnabled: boolean;
   showRecordingControls: boolean;
   notify: (message: string, type?: Toast["type"]) => void;
@@ -4455,7 +4463,7 @@ function NumberSettingsDrawer({
           <Field label="Provider rate card for this DID">
             <select value={form.providerRateCardId} onChange={(e) => setForm({ ...form, providerRateCardId: e.target.value })}>
               <option value="">Use customer default rate card</option>
-              {(rateCards.data || []).filter((card) => card.type === "CUSTOMER" && card.isActive).map((card) => <option key={card.id} value={card.id}>{card.name} · {card.currency} {card.inboundRatePerMinute}/min</option>)}
+              {(rateCards.data || []).filter((card) => card.type === "CUSTOMER" && card.isActive && card.currency === customerCurrency).map((card) => <option key={card.id} value={card.id}>{card.name} · {card.currency} {card.inboundRatePerMinute}/min</option>)}
             </select>
           </Field>
           {form.providerRateCardId && <p className="full">This DID will use the selected card for inbound customer billing. Other DIDs continue using their own card or the customer default.</p>}</>}

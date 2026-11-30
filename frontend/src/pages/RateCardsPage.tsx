@@ -66,6 +66,12 @@ const emptyCardForm = (): CardForm => ({
 });
 
 const rate = (value: string | number) => Number(value || 0).toFixed(6);
+const commonCurrencies = [
+  ["USD", "US Dollar"], ["EUR", "Euro"], ["GBP", "British Pound"],
+  ["INR", "Indian Rupee"], ["CAD", "Canadian Dollar"],
+  ["AUD", "Australian Dollar"], ["AED", "UAE Dirham"],
+  ["SAR", "Saudi Riyal"],
+] as const;
 
 export function RateCardsPage({ notify }: { notify: Notify }) {
   const [tab, setTab] = useState<Tab>("cards");
@@ -76,6 +82,7 @@ export function RateCardsPage({ notify }: { notify: Notify }) {
   const [lastCache, setLastCache] = useState<CacheResult | null>(null);
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [cardForm, setCardForm] = useState<CardForm>(emptyCardForm);
+  const [customCurrency, setCustomCurrency] = useState(false);
   const [customerAssignment, setCustomerAssignment] = useState({ ownerId: "", rateCardId: "" });
   const [carrierAssignment, setCarrierAssignment] = useState({ ownerId: "", rateCardId: "" });
 
@@ -129,10 +136,12 @@ export function RateCardsPage({ notify }: { notify: Notify }) {
   const resetCardForm = () => {
     setEditingCardId(null);
     setCardForm(emptyCardForm());
+    setCustomCurrency(false);
   };
 
   const editCard = (card: RateCard) => {
     setEditingCardId(card.id);
+    setCustomCurrency(false);
     setCardForm({
       name: card.name,
       type: card.type,
@@ -172,6 +181,12 @@ export function RateCardsPage({ notify }: { notify: Notify }) {
 
   const customerCards = useMemo(() => data.cards.filter((card) => card.type === "CUSTOMER" && card.isActive), [data.cards]);
   const vendorCards = useMemo(() => data.cards.filter((card) => card.type === "VENDOR" && card.isActive), [data.cards]);
+  const currencyOptions = useMemo(() => {
+    const options = new Map<string, string>(commonCurrencies);
+    for (const card of data.cards) if (!options.has(card.currency)) options.set(card.currency, card.currency);
+    for (const customer of data.customers) if (customer.currency && !options.has(customer.currency)) options.set(customer.currency, customer.currency);
+    return [...options];
+  }, [data.cards, data.customers]);
 
   return (
     <div className="page billing-page">
@@ -222,7 +237,8 @@ export function RateCardsPage({ notify }: { notify: Notify }) {
             <form className="form-grid compact-form" onSubmit={saveCard}>
               <label className="field full"><span>Name</span><input required maxLength={120} value={cardForm.name} onChange={(event) => setCardForm({ ...cardForm, name: event.target.value })} /></label>
               <label className="field"><span>Billing side</span><select disabled={Boolean(editingCardId)} value={cardForm.type} onChange={(event) => setCardForm({ ...cardForm, type: event.target.value as RateCardType })}><option value="CUSTOMER">Customer sell</option><option value="VENDOR">Carrier cost</option></select><small>Customer cards calculate revenue; carrier cards calculate cost.</small></label>
-              <label className="field"><span>Currency</span><input required minLength={3} maxLength={3} value={cardForm.currency} onChange={(event) => setCardForm({ ...cardForm, currency: event.target.value.toUpperCase() })} /></label>
+              <label className="field"><span>Currency</span><select required value={customCurrency ? "__other__" : cardForm.currency} onChange={(event) => { const other = event.target.value === "__other__"; setCustomCurrency(other); setCardForm({ ...cardForm, currency: other ? "" : event.target.value }); }}>{currencyOptions.map(([code, name]) => <option key={code} value={code}>{code} · {name}</option>)}<option value="__other__">Other ISO currency code…</option></select><small>Customer sell cards must match the customer's billing currency. No automatic conversion.</small></label>
+              {customCurrency && <label className="field full"><span>Other currency code</span><input required pattern="[A-Z]{3}" maxLength={3} value={cardForm.currency} onChange={(event) => setCardForm({ ...cardForm, currency: event.target.value.toUpperCase() })} placeholder="e.g. JPY" /><small>Enter the 3-letter ISO currency code used by the customer.</small></label>}
 
               <fieldset className="rate-direction-card inbound full">
                 <legend><ArrowDownLeft size={16} /> Inbound billing</legend>
@@ -249,7 +265,7 @@ export function RateCardsPage({ notify }: { notify: Notify }) {
         </div>}
 
         {tab === "assignments" && <div className="two-column-panels">
-          <AssignmentPanel icon={UsersRound} title="Customer sell rate card" ownerLabel="Customer" owners={data.customers.map((owner) => ({ id: owner.id, name: `${owner.name} · ${owner.accountCode} (ID: ${owner.id})` }))} cards={customerCards} value={customerAssignment} onChange={setCustomerAssignment} saving={saving} onAssign={() => void mutate(() => api.put(`/rate-card-mappings/customers/${customerAssignment.ownerId}`, { rateCardId: customerAssignment.rateCardId }), "Customer rate card assigned")} mappings={data.customerMappings} kind="customer" onRemove={(id) => void mutate(() => api.delete(`/rate-card-mappings/customers/${id}`), "Customer rate card removed")} />
+          <AssignmentPanel icon={UsersRound} title="Customer sell rate card" ownerLabel="Customer" owners={data.customers.map((owner) => ({ id: owner.id, name: `${owner.name} · ${owner.accountCode} (ID: ${owner.id})`, currency: owner.currency }))} cards={customerCards} value={customerAssignment} onChange={setCustomerAssignment} saving={saving} onAssign={() => void mutate(() => api.put(`/rate-card-mappings/customers/${customerAssignment.ownerId}`, { rateCardId: customerAssignment.rateCardId }), "Customer rate card assigned")} mappings={data.customerMappings} kind="customer" onRemove={(id) => void mutate(() => api.delete(`/rate-card-mappings/customers/${id}`), "Customer rate card removed")} />
           <AssignmentPanel icon={Server} title="Carrier cost rate card" ownerLabel="Carrier" owners={data.carriers.map((owner) => ({ id: owner.id, name: `${owner.name} · ${owner.code}` }))} cards={vendorCards} value={carrierAssignment} onChange={setCarrierAssignment} saving={saving} onAssign={() => void mutate(() => api.put(`/rate-card-mappings/carriers/${carrierAssignment.ownerId}`, { rateCardId: carrierAssignment.rateCardId }), "Carrier rate card assigned")} mappings={data.carrierMappings} kind="carrier" onRemove={(id) => void mutate(() => api.delete(`/rate-card-mappings/carriers/${id}`), "Carrier rate card removed")} />
         </div>}
       </>}
@@ -258,11 +274,13 @@ export function RateCardsPage({ notify }: { notify: Notify }) {
 }
 
 function AssignmentPanel({ icon: Icon, title, ownerLabel, owners, cards, value, onChange, saving, onAssign, mappings, kind, onRemove }: {
-  icon: LucideIcon; title: string; ownerLabel: string; owners: { id: string; name: string }[]; cards: RateCard[];
+  icon: LucideIcon; title: string; ownerLabel: string; owners: { id: string; name: string; currency?: string }[]; cards: RateCard[];
   value: { ownerId: string; rateCardId: string }; onChange: (value: { ownerId: string; rateCardId: string }) => void;
   saving: boolean; onAssign: () => void; mappings: RateCardMapping[]; kind: "customer" | "carrier"; onRemove: (id: string) => void;
 }) {
-  return <section className="panel table-panel"><div className="panel-heading"><div><div className="eyebrow">Effective mapping</div><h2><Icon size={17} /> {title}</h2></div></div><div className="assignment-form"><label className="field"><span>{ownerLabel}</span><select value={value.ownerId} onChange={(event) => onChange({ ...value, ownerId: event.target.value })}><option value="">Select {ownerLabel.toLowerCase()}</option>{owners.map((owner) => <option key={owner.id} value={owner.id}>{owner.name}</option>)}</select></label><label className="field"><span>Rate card</span><select value={value.rateCardId} onChange={(event) => onChange({ ...value, rateCardId: event.target.value })}><option value="">Select rate card</option>{cards.map((card) => <option key={card.id} value={card.id}>{card.name} · {card.currency}</option>)}</select></label><button className="button primary" disabled={saving || !value.ownerId || !value.rateCardId} onClick={onAssign}>Assign</button></div><div className="table-scroll"><table><thead><tr><th>{ownerLabel}</th><th>Rate card</th><th>Effective</th><th /></tr></thead><tbody>{mappings.map((mapping) => { const ownerId = kind === "customer" ? mapping.customerId! : mapping.carrierId!; return <tr key={ownerId}><td><strong>{kind === "customer" ? mapping.customer?.name : mapping.carrier?.name}</strong>{kind === "customer" && mapping.customer && <span className="table-sub mono">{mapping.customer.accountCode} · ID: {mapping.customer.id}</span>}</td><td>{mapping.rateCard.name}<span className="table-sub">{mapping.rateCard.currency} · v{mapping.rateCard.version}</span></td><td className="mono">{new Date(mapping.effectiveFrom).toLocaleDateString()}</td><td><button className="icon-button danger" aria-label="Remove mapping" onClick={() => onRemove(ownerId)}><Trash2 size={15} /></button></td></tr>; })}</tbody></table>{!mappings.length && <div className="inline-empty">No mappings configured.</div>}</div></section>;
+  const currency = owners.find((owner) => owner.id === value.ownerId)?.currency;
+  const matchingCards = kind === "customer" && currency ? cards.filter((card) => card.currency === currency) : cards;
+  return <section className="panel table-panel"><div className="panel-heading"><div><div className="eyebrow">Effective mapping</div><h2><Icon size={17} /> {title}</h2></div></div><div className="assignment-form"><label className="field"><span>{ownerLabel}</span><select value={value.ownerId} onChange={(event) => onChange({ ownerId: event.target.value, rateCardId: "" })}><option value="">Select {ownerLabel.toLowerCase()}</option>{owners.map((owner) => <option key={owner.id} value={owner.id}>{owner.name}{owner.currency ? ` · ${owner.currency}` : ""}</option>)}</select></label><label className="field"><span>Rate card</span><select value={value.rateCardId} onChange={(event) => onChange({ ...value, rateCardId: event.target.value })}><option value="">Select rate card</option>{matchingCards.map((card) => <option key={card.id} value={card.id}>{card.name} · {card.currency}</option>)}</select>{kind === "customer" && currency && <small>Showing {currency} cards only.</small>}</label><button className="button primary" disabled={saving || !value.ownerId || !value.rateCardId} onClick={onAssign}>Assign</button></div><div className="table-scroll"><table><thead><tr><th>{ownerLabel}</th><th>Rate card</th><th>Effective</th><th /></tr></thead><tbody>{mappings.map((mapping) => { const ownerId = kind === "customer" ? mapping.customerId! : mapping.carrierId!; return <tr key={ownerId}><td><strong>{kind === "customer" ? mapping.customer?.name : mapping.carrier?.name}</strong>{kind === "customer" && mapping.customer && <span className="table-sub mono">{mapping.customer.accountCode} · ID: {mapping.customer.id}</span>}</td><td>{mapping.rateCard.name}<span className="table-sub">{mapping.rateCard.currency} · v{mapping.rateCard.version}</span></td><td className="mono">{new Date(mapping.effectiveFrom).toLocaleDateString()}</td><td><button className="icon-button danger" aria-label="Remove mapping" onClick={() => onRemove(ownerId)}><Trash2 size={15} /></button></td></tr>; })}</tbody></table>{!mappings.length && <div className="inline-empty">No mappings configured.</div>}</div></section>;
 }
 
 function LoadingPanel() { return <section className="panel"><div className="loading-grid"><div /><div /><div /><div /></div></section>; }
