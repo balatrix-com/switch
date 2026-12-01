@@ -46,7 +46,7 @@ async function bootstrap(): Promise<void> {
     swaggerOptions: { persistAuthorization: true },
   });
 
-  await app.listen(config.get<number>('PORT', 3100), '0.0.0.0');
+  await app.listen(config.get<number>('PORT', 3100), config.get<string>('HOST', '0.0.0.0'));
 }
 
 void bootstrap();

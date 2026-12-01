@@ -1,0 +1,24 @@
+[Unit]
+Description=Switch Homer 11 SIP capture and API
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=homer
+Group=homer
+Environment=HOME=/data/homer
+WorkingDirectory=/data/homer
+ExecStart=__HOMER_BIN__ --config-path /etc/homer/homer.json
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65535
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/data/homer /var/lib/homer
+
+[Install]
+WantedBy=multi-user.target
