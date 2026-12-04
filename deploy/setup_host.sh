@@ -30,6 +30,7 @@ SELECT format('CREATE DATABASE %I OWNER %I', 'bswitchsub', 'bswitchsub')
  WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='bswitchsub') \gexec
 SQL
 runuser -u postgres -- psql -X -d bswitchsub -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp"'
+bash /opt/switch/deploy/setup_kamailio_db.sh --fresh
 
 # Redis is loopback-only. Do not change an already-configured Redis instance.
 if ! grep -q '^include /etc/redis/switch.conf$' /etc/redis/redis.conf; then
@@ -52,4 +53,4 @@ chmod 0640 /opt/switch/freeswitch-curl-service/.env
 bash /opt/switch/deploy/setup_homer_native.sh --fresh
 
 echo 'Host ready. Homer listens on PRIVATE_IP:9088; HEP ingest is loopback:9060.'
-echo 'Kamailio and FreeSWITCH configuration is intentionally not changed.'
+echo 'Kamailio database is ready; Kamailio SIP config and FreeSWITCH config remain manual.'

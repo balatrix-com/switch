@@ -67,8 +67,13 @@ with `/opt/switch/<service>/.venv/bin/python --version` for
 `freeswitch-curl-service`, `cdr-service`, and `billing-engine`.
 
 The fresh database path requires empty `billing_switch` and `bswitchsub`
-databases. `setup_host.sh` only creates missing roles/databases. `deploy_code.sh
---fresh` checks the switch database is empty before `prisma db push`; it adds
+databases. `setup_host.sh` creates their missing roles/databases and calls
+`setup_kamailio_db.sh` to create Kamailio's PostgreSQL role, `kamailio`
+database, and standard tables through the packaged `kamdbctl` tool. The
+Kamailio step skips an existing complete database and refuses a partial one;
+it does not drop or overwrite Kamailio data. It writes protected database-tool
+settings to `/etc/kamailio/kamctlrc`, but does not edit `kamailio.cfg`.
+`deploy_code.sh --fresh` checks the switch database is empty before `prisma db push`; it adds
 CDR tables and custom triggers, then marks the repository's historical
 migrations applied. This is necessary because the oldest checked-in migration
 starts with `ALTER TABLE customers`, not a CREATE TABLE baseline. Do not run
@@ -77,11 +82,13 @@ transaction, SIP trace, and invoice on a staging host before moving traffic.
 
 ## 2. Configure telephony manually
 
-Install scripts install the packages but **do not configure Kamailio or
-FreeSWITCH**. Configure and verify:
+Install scripts install the packages and initialize Kamailio's database, but
+**do not configure SIP routing in Kamailio or FreeSWITCH**. Configure and verify:
 
 - Kamailio public SIP `PUBLIC_IP:5060`, local bridge `PRIVATE_IP:5070`,
-  permissions/address tables and JSON-RPC on `127.0.0.1:8080`. Once the
+  and JSON-RPC on `127.0.0.1:8080`. Set `KAM_DBURL` to use the same
+  `KAMAILIO_DB_PASSWORD` from `/etc/switch/deploy.env` and make each
+  `force_send_socket` match a listening address, port, and transport. Once the
   Kamailio DB and RPC exist, set `KAMAILIO_SYNC_ENABLED=true` in
   `/opt/switch/backend/.env` and restart the backend.
 - FreeSWITCH `PRIVATE_IP:5080`, ESL `127.0.0.1:8021` using `ESL_PASSWORD`,
