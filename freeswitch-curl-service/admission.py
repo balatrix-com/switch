@@ -107,14 +107,14 @@ def admit(pool, customer_id: str, number_id: str | None, carrier_id: str,
                               AND vendor_card.is_active = TRUE
                               AND vendor_card.type = 'VENDOR'
                              WHERE crm.carrier_id = %s
-                               AND crm.effective_from <= NOW()
-                               AND (crm.effective_to IS NULL OR crm.effective_to > NOW())
+                               AND crm.effective_from <= (NOW() AT TIME ZONE 'UTC')
+                               AND (crm.effective_to IS NULL OR crm.effective_to > (NOW() AT TIME ZONE 'UTC'))
                            )
                     FROM customer_wallets AS w
                     LEFT JOIN customer_rate_cards AS mapping
                       ON mapping.customer_id = w.customer_id
-                     AND mapping.effective_from <= NOW()
-                     AND (mapping.effective_to IS NULL OR mapping.effective_to > NOW())
+                     AND mapping.effective_from <= (NOW() AT TIME ZONE 'UTC')
+                     AND (mapping.effective_to IS NULL OR mapping.effective_to > (NOW() AT TIME ZONE 'UTC'))
                     LEFT JOIN number_settings AS ns
                       ON ns.customer_id = w.customer_id
                      AND ns.customer_number_id = %s

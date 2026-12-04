@@ -50,6 +50,20 @@ def get_minute_bucket(direction: str, destination_number: str) -> str:
     return "did_free_minutes"
 
 
+def settlement_currency(cdr: dict[str, Any], result: dict[str, Any], wallet: dict[str, Any] | None) -> str:
+    """Only billable calls require a rated card currency; failed calls have no rate."""
+    currency = result.get("currency")
+    if cdr.get("answered") and int(cdr.get("billsec") or 0) > 0:
+        if not currency:
+            raise RatingError(f"Customer rate card currency missing for {cdr['customerId']}")
+        if wallet and currency != wallet["currency"]:
+            raise RatingError(
+                f"Customer rate card currency {currency} does not match "
+                f"wallet currency {wallet['currency']} for {cdr['customerId']}"
+            )
+    return currency or (wallet["currency"] if wallet else "USD")
+
+
 @lru_cache(maxsize=1)
 def admission_redis():
     return redis.Redis.from_url(
@@ -124,11 +138,7 @@ def rate_batch(cache_reader: CacheReader) -> int:
                     
                     # Settlement Logic
                     wallet = wallets.get(cdr["customerId"])
-                    if wallet and result.get("currency") != wallet["currency"]:
-                        raise RatingError(
-                            f"Customer rate card currency {result.get('currency')} does not match "
-                            f"wallet currency {wallet['currency']} for {cdr['customerId']}"
-                        )
+                    currency = settlement_currency(cdr, result, wallet)
                     
                     free_mins_used = 0
                     fiat_debit = Decimal(0)
@@ -178,7 +188,7 @@ def rate_batch(cache_reader: CacheReader) -> int:
                             free_mins_used,
                             -free_mins_used if bucket == "did_free_minutes" else 0,
                             -free_mins_used if bucket == "ob_free_minutes" else 0,
-                            fiat_debit + credit_debit,
+                            fiat_debit,
                             credit_debit,
                             wallet["fiat_balance"],
                             wallet["currency"],
@@ -203,9 +213,7 @@ def rate_batch(cache_reader: CacheReader) -> int:
                             currency=%s, carrier_currency=%s,
                             sell_rate_per_minute=%s, carrier_rate_per_minute=%s,
                             customer_charge=%s, carrier_cost=%s,
-                            rating_error=NULL, rated_at=NOW(), updated_at=NOW(),
-                            txn_status='SETTLED', free_minutes_used=%s, fiat_charged=%s,
-                            txn_settled_at=NOW()
+                            rating_error=NULL, rated_at=NOW(), updated_at=NOW()
                         WHERE id=%s
                         """,
                         (
@@ -221,14 +229,12 @@ def rate_batch(cache_reader: CacheReader) -> int:
                             result.get("carrierInitialIncrementSeconds"),
                             result.get("customerBillingIncrementSeconds"),
                             result.get("carrierBillingIncrementSeconds"),
-                            result.get("currency", "USD"),
+                            currency,
                             result.get("carrierCurrency"),
                             result.get("sellRatePerMinute", 0),
                             result.get("carrierRatePerMinute", 0),
                             customer_charge,
                             result["carrierCost"],
-                            free_mins_used,
-                            fiat_debit + credit_debit,
                             cdr_id,
                         ),
                     )
@@ -236,7 +242,7 @@ def rate_batch(cache_reader: CacheReader) -> int:
                 except Exception as error:  # keep malformed calls visible for review/retry
                     LOGGER.warning("rating failed cdr=%s: %s", cdr_id, error)
                     cursor.execute(
-                        "UPDATE cdr SET rating_status='ERROR', rating_error=%s, updated_at=NOW(), txn_status='ERROR' WHERE id=%s",
+                        "UPDATE cdr SET rating_status='ERROR', rating_error=%s, updated_at=NOW() WHERE id=%s",
                         (str(error)[:1000], cdr_id),
                     )
             
