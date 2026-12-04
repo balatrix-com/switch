@@ -503,8 +503,8 @@ model CustomerSipTrace {
   sourceIp          String?         @map("source_ip")
   destinationIp     String?         @map("destination_ip")
   captureId         Int             @default(61) @map("capture_id")
-  startedAt         DateTime        @map("started_at")
-  endedAt           DateTime?       @map("ended_at")
+  startedAt         DateTime        @map("started_at") @db.Timestamptz(6)
+  endedAt           DateTime?       @map("ended_at") @db.Timestamptz(6)
   participants      Json?
   messagesSnapshot  Json?           @map("messages_snapshot")
   syncedAt          DateTime?       @map("synced_at")

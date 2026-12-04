@@ -80,6 +80,15 @@ starts with `ALTER TABLE customers`, not a CREATE TABLE baseline. Do not run
 fresh mode against existing data. Test a customer, DID, call, CDR, wallet
 transaction, SIP trace, and invoice on a staging host before moving traffic.
 
+The `20261204120000_fix_customer_sip_trace_timestamps` migration repairs
+`customer_sip_traces.started_at` and `ended_at` on installations where fresh
+`prisma db push` created timezone-free columns. Those rows came from CDR
+timestamps rendered in `America/New_York`; the migration checks linked CDR
+instants before converting them and skips columns already using `timestamptz`.
+Back up `billing_switch` before an update. A mismatch stops the migration for
+manual review rather than guessing another timezone. The Prisma schema now
+creates timezone-aware columns on future fresh installs.
+
 ## 2. Configure telephony manually
 
 Install scripts install the packages and initialize Kamailio's database, but
