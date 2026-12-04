@@ -1741,7 +1741,7 @@ function CustomerMain({
         />
         <SummaryCard
           icon={Cable}
-          label="Channel limit"
+          label="Default channel limit"
           value={String(customer.settings?.defaultChannelLimit || "Unlimited")}
         />
         <SummaryCard
@@ -1767,7 +1767,7 @@ function CustomerMain({
           {isSuperAdmin && <Field label="Monthly minimum usage spend" hint="Prorated for custom invoice date ranges; 0 disables the commitment">
             <input type="number" min="0" step="0.01" value={settings.monthlyMinimumSpend} onChange={(event) => setSettings({ ...settings, monthlyMinimumSpend: event.target.value })} />
           </Field>}
-          <Field label="Default channel limit" hint="Leave empty for unlimited">
+          <Field label="Default channel limit" hint="Fallback only. DID and customer endpoint channel limits take priority; leave empty for unlimited.">
             <input
               type="number"
               min="1"
@@ -6088,7 +6088,7 @@ function DidPage({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [pendingBulkDisable, setPendingBulkDisable] = useState(false);
   const [pendingAction, setPendingAction] = useState<{ kind: 'delete' | 'disable'; number: InventoryNumber } | null>(null);
-  const [assigning, setAssigning] = useState<InventoryNumber | null>(null);
+  const [assigning, setAssigning] = useState<InventoryNumber[]>([]);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [recordingToggleId, setRecordingToggleId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -6150,6 +6150,9 @@ function DidPage({
           : false),
   );
   const selectedNumbers = (resource.data || []).filter((item) => selectedIds.has(item.id));
+  const assignableSelectedNumbers = selectedNumbers.filter((item) =>
+    !item.assignment && item.status === 'AVAILABLE' && !item.manuallyDisabled && !item.subscriptionDisabled,
+  );
   const allFilteredSelected = filtered.length > 0 && filtered.every((item) => selectedIds.has(item.id));
   const updateBulkActivation = async (enabled: boolean) => {
     setPendingBulkDisable(false);
@@ -6185,7 +6188,7 @@ function DidPage({
               <div className="did-filter-controls"><UiSelect aria-label="Filter DID subtype" value={subtypeFilter} onChange={(event) => setSubtypeFilter(event.target.value)}><option value="">All types</option><option value="TFN">Toll-Free</option><option value="LOCAL">Local</option></UiSelect><UiSelect aria-label="Filter DID status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="">All statuses</option><option value="Active">Active</option><option value="Available">Available</option><option value="Disabled by Super Admin">Disabled by Admin</option><option value="Deactivated by Subscription">Subscription inactive</option></UiSelect><div className="inventory-count">{filtered.length} numbers</div></div>
             }
           />
-          {selectedIds.size > 0 && <div className="did-bulk-bar" role="status"><strong>{selectedIds.size} selected</strong><span>Changes apply to selected DIDs only.</span><UiButton size="compact" loading={bulkBusy} onClick={() => void updateBulkActivation(true)}>Enable</UiButton><UiButton size="compact" variant="danger" loading={bulkBusy} onClick={() => setPendingBulkDisable(true)}>Disable</UiButton><UiButton size="compact" variant="ghost" onClick={() => setSelectedIds(new Set())}>Clear</UiButton></div>}
+          {selectedIds.size > 0 && <div className="did-bulk-bar" role="status"><strong>{selectedIds.size} selected</strong><span>Changes apply to selected DIDs only.</span>{assignableSelectedNumbers.length > 0 && <UiButton size="compact" loading={bulkBusy} onClick={() => setAssigning(assignableSelectedNumbers)}>Assign available ({assignableSelectedNumbers.length})</UiButton>}<UiButton size="compact" loading={bulkBusy} onClick={() => void updateBulkActivation(true)}>Enable</UiButton><UiButton size="compact" variant="danger" loading={bulkBusy} onClick={() => setPendingBulkDisable(true)}>Disable</UiButton><UiButton size="compact" variant="ghost" onClick={() => setSelectedIds(new Set())}>Clear</UiButton></div>}
           <DataState
             loading={resource.loading}
             error={resource.error}
@@ -6258,7 +6261,7 @@ function DidPage({
                           {!number.assignment && number.status === "AVAILABLE" && !number.manuallyDisabled && !number.subscriptionDisabled ? (
                             <button
                               className="button ghost compact"
-                              onClick={() => setAssigning(number)}
+                              onClick={() => setAssigning([number])}
                             >
                               <UserRound size={15} /> Assign
                             </button>
@@ -6292,14 +6295,15 @@ function DidPage({
           </DataState>
         </section>
       )}
-      {assigning && (
+      {assigning.length > 0 && (
         <AssignNumberModal
-          number={assigning}
+          numbers={assigning}
           customers={customers.data || []}
           notify={notify}
-          onClose={() => setAssigning(null)}
-          onSaved={() => {
-            setAssigning(null);
+          onClose={() => setAssigning([])}
+          onSaved={(failedIds) => {
+            setAssigning([]);
+            setSelectedIds(new Set(failedIds));
             void resource.reload();
           }}
         />
@@ -6510,45 +6514,49 @@ function ProvisionNumbers({
 }
 
 function AssignNumberModal({
-  number,
+  numbers,
   customers,
   notify,
   onClose,
   onSaved,
 }: {
-  number: InventoryNumber;
+  numbers: InventoryNumber[];
   customers: Customer[];
   notify: (message: string, type?: Toast["type"]) => void;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (failedIds: string[]) => void;
 }) {
   const [customerId, setCustomerId] = useState("");
   const [label, setLabel] = useState("");
   const [saving, setSaving] = useState(false);
+  const [completed, setCompleted] = useState(0);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
-    try {
-      await api.post(`/number-inventory/${number.id}/assign`, {
-        customerId,
-        label: label || undefined,
-      });
-      notify(`${number.canonicalNumber} assigned`);
-      onSaved();
-    } catch (error) {
-      notify(
-        error instanceof Error ? error.message : "Unable to assign number",
-        "error",
-      );
-    } finally {
-      setSaving(false);
+    const failedIds: string[] = [];
+    let firstError = '';
+    for (const number of numbers) {
+      try {
+        await api.post(`/number-inventory/${number.id}/assign`, {
+          customerId,
+          ...(numbers.length === 1 && label ? { label } : {}),
+        });
+      } catch (error) {
+        failedIds.push(number.id);
+        if (!firstError) firstError = error instanceof Error ? error.message : 'Unable to assign number';
+      }
+      setCompleted((count) => count + 1);
     }
+    const succeeded = numbers.length - failedIds.length;
+    notify(`${succeeded} of ${numbers.length} DID${numbers.length === 1 ? '' : 's'} assigned${failedIds.length ? `; ${failedIds.length} failed: ${firstError}` : ''}`, failedIds.length ? 'error' : 'success');
+    setSaving(false);
+    onSaved(failedIds);
   };
   return (
     <Modal
-      title="Assign DID"
-      description={`Link ${number.canonicalNumber} to a customer. The customer can then receive number-level routing settings.`}
-      onClose={onClose}
+      title={numbers.length === 1 ? 'Assign DID' : `Assign ${numbers.length} DIDs`}
+      description={numbers.length === 1 ? `Link ${numbers[0].canonicalNumber} to a customer. The customer can then receive number-level routing settings.` : 'Assign the selected available DIDs to one customer. Each number is checked against subscription or pay-as-you-go rules.'}
+      onClose={() => { if (!saving) onClose(); }}
     >
       <form className="form-grid" onSubmit={submit}>
         <Field label="Customer">
@@ -6567,14 +6575,18 @@ function AssignNumberModal({
               ))}
           </select>
         </Field>
-        <Field label="Label">
+        {numbers.length === 1 && <Field label="Label">
           <input
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder="Support line"
           />
-        </Field>
-        <FormActions onClose={onClose} saving={saving} label="Assign number" />
+        </Field>}
+        {saving && <p role="status" aria-live="polite">Assigning {completed} of {numbers.length} DIDs…</p>}
+        <div className="form-actions full">
+          <UiButton type="button" disabled={saving} onClick={onClose}>Cancel</UiButton>
+          <UiButton type="submit" variant="primary" loading={saving}>{numbers.length === 1 ? 'Assign number' : `Assign ${numbers.length} DIDs`}</UiButton>
+        </div>
       </form>
     </Modal>
   );
