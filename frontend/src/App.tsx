@@ -1741,7 +1741,7 @@ function CustomerMain({
         />
         <SummaryCard
           icon={Cable}
-          label="Default channel limit"
+          label="Channel limit"
           value={String(customer.settings?.defaultChannelLimit || "Unlimited")}
         />
         <SummaryCard
@@ -1767,7 +1767,7 @@ function CustomerMain({
           {isSuperAdmin && <Field label="Monthly minimum usage spend" hint="Prorated for custom invoice date ranges; 0 disables the commitment">
             <input type="number" min="0" step="0.01" value={settings.monthlyMinimumSpend} onChange={(event) => setSettings({ ...settings, monthlyMinimumSpend: event.target.value })} />
           </Field>}
-          <Field label="Default channel limit" hint="Fallback only. DID and customer endpoint channel limits take priority; leave empty for unlimited.">
+          <Field label="Default channel limit" hint="Leave empty for unlimited">
             <input
               type="number"
               min="1"
