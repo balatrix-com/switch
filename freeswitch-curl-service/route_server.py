@@ -99,7 +99,11 @@ def build_billing_denied_xml(cause: str, reason: str, customer_id: str,
                              direction: str, session_id: str,
                              number_id: str | None, carrier_id: str) -> str:
     """Return an explicit no-bridge dialplan when prepaid admission fails."""
-    sip_code = "402" if reason == "INSUFFICIENT_BALANCE" else "503"
+    sip_code = (
+        "402" if reason == "INSUFFICIENT_BALANCE"
+        else "403" if reason == "CALLER_ID_NOT_ASSIGNED"
+        else "503"
+    )
     actions = [
         xml_action("set", f"billing_session_id={session_id}"),
         xml_action("set", f"billing_customer_id={customer_id}"),
@@ -151,7 +155,8 @@ def record_admission_rejection(pool, *, session_id: str, customer_id: str,
                     (session_id, customer_id, direction, source_ip, source_port,
                      caller_number, destination_number, route_id, number_id,
                      carrier_id, reason,
-                     "CALL_REJECTED" if reason == "INSUFFICIENT_BALANCE"
+                     "CALL_REJECTED" if reason in
+                     ("INSUFFICIENT_BALANCE", "CALLER_ID_NOT_ASSIGNED")
                      else "NORMAL_TEMPORARY_FAILURE"),
                 )
     finally:
@@ -578,6 +583,87 @@ def sip_user_identity(username: str | None) -> dict[str, str | None]:
         DB_POOL.putconn(connection)
 
 
+def outbound_customer_identity(
+    source_ip: str, source_port: int, authenticated_sip_user: str | None
+) -> dict[str, str | None]:
+    """Bind IP-authenticated calls to their source, never to the SIP From user."""
+    source = customer_source_identity(source_ip, source_port, None)
+    if source.get("customer_id"):
+        if authenticated_sip_user:
+            user = sip_user_identity(authenticated_sip_user)
+            if user.get("customer_id") != source["customer_id"]:
+                raise LookupError("authenticated SIP user does not match customer source")
+        return source
+    return sip_user_identity(authenticated_sip_user)
+
+
+def outbound_cli_candidates(value: str | None) -> tuple[str, ...]:
+    """Accepted spellings of one DID; only NANP's +1/1 forms are equivalent."""
+    cli = (value or "").strip()
+    if not DIALABLE_NUMBER_PATTERN.fullmatch(cli):
+        return ()
+    digits = cli.lstrip("+")
+    candidates = {cli, digits, f"+{digits}"}
+    if len(digits) == 10:
+        candidates.update((f"1{digits}", f"+1{digits}"))
+    elif len(digits) == 11 and digits.startswith("1"):
+        candidates.add(digits[1:])
+    return tuple(sorted(candidates))
+
+
+def effective_outbound_cli(
+    route: dict[str, Any], incoming_cli: str | None, destination: str
+) -> str | None:
+    """Mirror the caller-ID modes used by generated outbound XML."""
+    mode = route.get("caller_id_mode") or "PASSTHROUGH"
+    if mode == "ANONYMOUS":
+        return None
+    if mode == "OVERRIDE":
+        return route.get("caller_id_number") or incoming_cli
+    if mode == "CALLED_NUMBER":
+        return destination
+    if mode == "STRIP_ADD":
+        if not incoming_cli:
+            return ""
+        prefix = route.get("caller_id_strip_prefix") or ""
+        if prefix and not incoming_cli.startswith(prefix):
+            return ""
+        return (route.get("caller_id_add_prefix") or "") + incoming_cli[len(prefix):]
+    if mode == "PASSTHROUGH":
+        return incoming_cli
+    return ""
+
+
+def customer_owns_outbound_cli(
+    pool: Any, customer_id: str, caller_id: str | None
+) -> bool:
+    """Use the current assignment, not cached routing XML, for every call."""
+    candidates = outbound_cli_candidates(caller_id)
+    if not candidates:
+        return False
+    connection = pool.getconn()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT 1 FROM customer_numbers AS number
+                JOIN global_number_inventory AS inventory
+                  ON inventory.id = number.inventory_id
+                WHERE number.customer_id = %s
+                  AND number.status = 'ACTIVE'
+                  AND inventory.status = 'ASSIGNED'
+                  AND inventory.manually_disabled = FALSE
+                  AND inventory.subscription_disabled = FALSE
+                  AND inventory.canonical_number = ANY(%s)
+                LIMIT 1
+                """,
+                (customer_id, list(candidates)),
+            )
+            return cursor.fetchone() is not None
+    finally:
+        pool.putconn(connection)
+
+
 def profile_steps(profile_id: str | None) -> list[dict[str, Any]]:
     if not profile_id:
         return []
@@ -677,7 +763,13 @@ def find_outbound_xml(
                     COALESCE(
                         route.target_carrier_endpoint_id,
                         settings.default_outbound_carrier_endpoint_id
-                    ) AS carrier_endpoint_id
+                    ) AS carrier_endpoint_id,
+                    COALESCE(route.caller_id_mode, settings.default_caller_id_mode,
+                             'PASSTHROUGH') AS caller_id_mode,
+                    COALESCE(route.caller_id_number,
+                             settings.default_caller_id_number) AS caller_id_number,
+                    route.caller_id_strip_prefix,
+                    route.caller_id_add_prefix
                 FROM switch_routes AS route
                 JOIN route_xml ON route_xml.route_id = route.id
                 JOIN customers AS customer ON customer.id = route.customer_id
@@ -713,6 +805,10 @@ def find_outbound_xml(
                     "xml_content": str(row[2]) if row[2] else None,
                     "carrier_id": str(row[3]) if row[3] else None,
                     "carrier_endpoint_id": str(row[4]) if row[4] else None,
+                    "caller_id_mode": str(row[5]),
+                    "caller_id_number": str(row[6]) if row[6] else None,
+                    "caller_id_strip_prefix": str(row[7]) if row[7] else None,
+                    "caller_id_add_prefix": str(row[8]) if row[8] else None,
                 }
                 ROUTE_CACHE.set(cache_key, result)
                 return result
@@ -864,6 +960,8 @@ def find_outbound_xml(
                     "xml_content": xml_content,
                     "carrier_id": str(carrier_id),
                     "carrier_endpoint_id": str(ep_id),
+                    "caller_id_mode": str(caller_id_mode),
+                    "caller_id_number": str(caller_id_number) if caller_id_number else None,
                 }
                 ROUTE_CACHE.set(cache_key, result)
                 return result
@@ -972,20 +1070,18 @@ class RouteHandler(BaseHTTPRequestHandler):
             auth_username = self.first(
                 fields, "variable_sip_auth_username", "authUsername"
             )
-            sip_username = (
-                self.first(fields, "variable_sip_h_X-SIP-User", "sipUser")
-                or auth_username
-                or self.first(fields, "variable_sip_from_user", "Caller-Caller-ID-Number")
-            )
+            # Kamailio sets this header only after digest authentication. Its
+            # IP-authenticated branch removes any client-supplied copy.
+            authenticated_sip_user = self.first(fields, "variable_sip_h_X-SIP-User")
             direction_header = self.first(fields, "variable_sip_h_X-Call-Direction", "direction")
             direction = direction_header.lower() if direction_header else None
             carrier_identity: dict[str, str | None] = {}
 
             # If direction was not explicitly set in SIP headers, auto-detect from source IP
             if not direction:
-                customer_check = sip_user_identity(sip_username)
-                if not customer_check.get("customer_id"):
-                    customer_check = customer_source_identity(source_ip, source_port, auth_username)
+                customer_check = outbound_customer_identity(
+                    source_ip, source_port, authenticated_sip_user
+                )
                 if customer_check.get("customer_id"):
                     direction = "outbound"
                     print(f"[XML] auto-detected direction=outbound for customer={customer_check['customer_id']} (src={source_ip})")
@@ -1050,42 +1146,34 @@ class RouteHandler(BaseHTTPRequestHandler):
                 customer_id = self.first(
                     fields, "variable_sip_h_X-Customer-ID", "customerId"
                 )
-                identity = sip_user_identity(sip_username)
+                identity = outbound_customer_identity(
+                    source_ip, source_port, authenticated_sip_user
+                )
                 if not identity.get("customer_id"):
-                    identity = customer_source_identity(source_ip, source_port, auth_username)
-                if customer_id and identity.get("customer_id") and customer_id != identity["customer_id"]:
+                    raise LookupError("outbound customer source is not authenticated")
+                if customer_id and customer_id != identity["customer_id"]:
                     raise LookupError("outbound customer header does not match authenticated source")
-                if not customer_id:
-                    customer_id = identity.get("customer_id")
+                customer_id = identity["customer_id"]
                 profile_id = identity.get("profile_id")
                 steps = profile_steps(profile_id)
                 normalized = apply_steps(destination, steps) if steps else destination
-
-                if not customer_id:
-                    print(f"[XML] WARN outbound but no customer found: src={source_ip}:{source_port} dir_hdr={direction_header} dest={destination}")
-
-                if customer_id:
-                    route = find_outbound_xml(customer_id, normalized)
-                    if not route:
-                        if len(normalized) == 11 and normalized.startswith("1"):
-                            candidate = normalized[1:]
-                            route = find_outbound_xml(customer_id, candidate)
-                            if route:
-                                normalized = candidate
-                        elif len(normalized) == 12 and normalized.startswith("+1"):
-                            candidate = normalized[2:]
-                            route = find_outbound_xml(customer_id, candidate)
-                            if route:
-                                normalized = candidate
-                        elif normalized.startswith("+"):
-                            candidate = normalized[1:]
-                            route = find_outbound_xml(customer_id, candidate)
-                            if route:
-                                normalized = candidate
-                else:
-                    # Multi-tenant safety: an outbound route must never be
-                    # selected without first identifying its customer.
-                    route = None
+                route = find_outbound_xml(customer_id, normalized)
+                if not route:
+                    if len(normalized) == 11 and normalized.startswith("1"):
+                        candidate = normalized[1:]
+                        route = find_outbound_xml(customer_id, candidate)
+                        if route:
+                            normalized = candidate
+                    elif len(normalized) == 12 and normalized.startswith("+1"):
+                        candidate = normalized[2:]
+                        route = find_outbound_xml(customer_id, candidate)
+                        if route:
+                            normalized = candidate
+                    elif normalized.startswith("+"):
+                        candidate = normalized[1:]
+                        route = find_outbound_xml(customer_id, candidate)
+                        if route:
+                            normalized = candidate
             else:
                 raise LookupError("unsupported call direction")
 
@@ -1114,17 +1202,46 @@ class RouteHandler(BaseHTTPRequestHandler):
                     carrier_id,
                     route.get("carrier_endpoint_id"),
                 )
+            session_id = self.first(
+                fields, "variable_billing_session_id", "variable_uuid",
+                "Unique-ID", "Caller-Unique-ID",
+            )
+            if not session_id or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", session_id):
+                raise LookupError("call has no valid FreeSWITCH session UUID")
+            if direction == "outbound":
+                incoming_cli = self.first(
+                    fields, "Caller-Caller-ID-Number", "variable_sip_from_user"
+                )
+                presented_cli = effective_outbound_cli(route, incoming_cli, normalized)
+                if presented_cli is not None and not customer_owns_outbound_cli(
+                    DB_POOL, customer_id, presented_cli
+                ):
+                    reason = "CALLER_ID_NOT_ASSIGNED"
+                    print(
+                        f"[OUTBOUND-CLI] denied customer={customer_id} "
+                        f"session={session_id} cli={presented_cli!r} reason={reason}"
+                    )
+                    try:
+                        record_admission_rejection(
+                            DB_POOL, session_id=session_id,
+                            customer_id=customer_id, direction="OUTBOUND",
+                            reason=reason, source_ip=source_ip,
+                            source_port=source_port, caller_number=incoming_cli,
+                            destination_number=normalized, route_id=route["id"],
+                            number_id=None, carrier_id=carrier_id,
+                        )
+                    except Exception as cdr_error:
+                        print(f"[OUTBOUND-CLI] failed to record rejected CDR session={session_id}: {cdr_error}")
+                    self.respond_xml(build_billing_denied_xml(
+                        "CALL_REJECTED", reason, customer_id, "OUTBOUND",
+                        session_id, None, carrier_id,
+                    ))
+                    return
             ensure_recording_directory(xml)
             if os.getenv("BILLING_ADMISSION_ENABLED", "true").lower() in ("1", "true", "yes", "on"):
                 billing_customer_id = (
                     route["customer_id"] if direction == "inbound" else customer_id
                 )
-                session_id = self.first(
-                    fields, "variable_billing_session_id", "variable_uuid",
-                    "Unique-ID", "Caller-Unique-ID",
-                )
-                if not session_id or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", session_id):
-                    raise LookupError("call has no valid FreeSWITCH session UUID for billing admission")
                 try:
                     decision = admit(
                         DB_POOL,

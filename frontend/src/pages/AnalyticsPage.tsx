@@ -10,10 +10,14 @@ type Stats = {
   asr: number; acdSeconds: number; billsec: number; minutes: number;
   revenue: number; carrierCost?: number; margin?: number | null; foreignCostCalls?: number;
 };
+type Summary = Stats & {
+  inbound: number; outbound: number; ratingRated: number;
+  ratingPending: number; ratingNeedsAttention: number;
+};
 type Ranking = Stats & { key: string; name: string | null; currency?: string };
 type Analytics = {
   range: { from: string; to: string; direction: string };
-  summary: Stats;
+  summary: Summary;
   money: { currency: string; revenue: number; carrierCost?: number; margin?: number | null; foreignCostCalls?: number }[];
   series: { day: string; total: number; answered: number }[];
   dids: Ranking[]; tenants: Ranking[]; carriers: Ranking[];
@@ -138,10 +142,14 @@ export function AnalyticsPage({ customerId }: { customerId?: string } = {}) {
     {loading && !data && <UiSkeleton rows={5} />}
     {data && !error && <>
       <div className="analytics-metrics" aria-busy={loading}><div className="analytics-metric"><PhoneCall size={20} /><span>Total calls</span><strong>{number(data.summary.total)}</strong><small>{number(data.summary.answered)} answered · {number(data.summary.unanswered)} no answer · {number(data.summary.busy)} busy · {number(data.summary.failed)} failed</small></div><div className="analytics-metric"><Activity size={20} /><span>ASR · Pickup ratio</span><strong>{number(data.summary.asr, 1)}%</strong><small>Answered ÷ total call attempts</small></div><div className="analytics-metric"><Activity size={20} /><span>ACD · Average duration</span><strong>{duration(data.summary.acdSeconds)}</strong><small>Answered billsec ÷ answered calls</small></div><div className="analytics-metric"><PhoneCall size={20} /><span>Total minutes</span><strong>{number(data.summary.minutes, 1)}</strong><small>Actual answered billsec ÷ 60</small></div></div>
+      <div className="analytics-insights" aria-busy={loading}>
+        <section className="analytics-insight" aria-label="Traffic direction breakdown"><div><span className="eyebrow">Traffic mix</span><h2>Inbound and outbound</h2></div><div className="analytics-insight-values"><div><span>Inbound calls</span><strong>{number(data.summary.inbound)}</strong></div><div><span>Outbound calls</span><strong>{number(data.summary.outbound)}</strong></div></div></section>
+        <section className="analytics-insight" aria-label="CDR rating status breakdown"><div><span className="eyebrow">Billing health</span><h2>CDR rating status</h2></div><div className="analytics-insight-values"><div><span>Rated</span><strong>{number(data.summary.ratingRated)}</strong></div><div><span>Pending</span><strong>{number(data.summary.ratingPending)}</strong></div><div><span>Needs attention</span><strong>{number(data.summary.ratingNeedsAttention)}</strong></div></div><p>Pending includes processing; needs attention includes error and review. Counts follow the selected date and direction filters.</p></section>
+      </div>
       <section className="panel analytics-panel"><div className="analytics-panel-head"><div><span className="eyebrow">Billing totals</span><h2>{isAdmin ? 'Revenue, cost & margin' : 'Total billed spend'}</h2><p>Only finalized charges present in the CDR are included. Currencies are never combined.</p></div></div>{data.money.length ? <div className="analytics-financials">{data.money.map((row) => <div className="analytics-financial" key={row.currency}><span className="analytics-currency">{row.currency}</span><div><small>{isAdmin ? 'Customer revenue' : 'Billed spend'}</small><strong>{money(row.revenue, row.currency)}</strong></div>{isAdmin && <><div><small>Carrier cost</small><strong>{money(row.carrierCost ?? 0, row.currency)}</strong></div><div><small>Margin</small><strong>{row.margin == null ? 'Not comparable' : money(row.margin, row.currency)}</strong></div></>}{(row.foreignCostCalls ?? 0) > 0 && isAdmin && <small className="analytics-warning">{row.foreignCostCalls} carrier costs use another currency; margin is hidden until conversion.</small>}</div>)}</div> : <p className="analytics-empty">No rated charges in this range.</p>}</section>
       <section className="panel analytics-panel"><div className="analytics-panel-head"><div><span className="eyebrow">Volume over time</span><h2>Daily calls</h2><p>UTC calendar days · total and answered calls</p></div></div>{data.series.length ? <div className="analytics-chart-scroll"><div className="analytics-chart" role="img" aria-label="Daily total and answered call volume chart">{data.series.map((row) => <div className="analytics-day" key={row.day} title={`${row.day}: ${row.total} calls, ${row.answered} answered`}><div className="analytics-bars"><span className="analytics-total-bar" style={{ height: `${row.total ? Math.max(2, row.total / maxCalls * 100) : 0}%` }} /><span className="analytics-answered-bar" style={{ height: `${row.answered ? Math.max(2, row.answered / maxCalls * 100) : 0}%` }} /></div><span>{row.day.slice(5)}</span></div>)}</div></div> : <p className="analytics-empty">No calls in this range.</p>}<div className="analytics-legend"><span><i className="analytics-total-key" />Total</span><span><i className="analytics-answered-key" />Answered</span></div></section>
       <table className="sr-only"><caption>Daily call volume data</caption><thead><tr><th>UTC day</th><th>Total calls</th><th>Answered calls</th></tr></thead><tbody>{data.series.map((row) => <tr key={row.day}><td>{row.day}</td><td>{row.total}</td><td>{row.answered}</td></tr>)}</tbody></table>
-      <RankingTable title="DID ranking" description="Inbound calls by assigned DID; this table stays inbound even when the headline filter is outbound." rows={data.dids} />
+      {direction !== 'OUTBOUND' && <RankingTable title="DID ranking" description="Inbound calls by assigned DID." rows={data.dids} />}
       {isAdmin && !customerId && <><RankingTable title="Tenant breakdown" description="One row per tenant and billing currency." rows={data.tenants} financial /><RankingTable title="Carrier breakdown" description="Trunk quality by outbound/inbound carrier identification. Unmapped traffic is shown separately." rows={data.carriers} financial /></>}
     </>}
   </main>;

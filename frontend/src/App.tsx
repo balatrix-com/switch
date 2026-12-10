@@ -108,6 +108,7 @@ import type {
   CarrierRoute,
   Customer,
   CustomerNumber,
+  CustomerSettings,
   Endpoint,
   InventoryNumber,
   NormalizationOperation,
@@ -1471,7 +1472,7 @@ function CustomerDetail({
                 <RouteTestConsole customerId={customerId} notify={notify} />
               )}
               {section === "did" && (
-                <CustomerDid customerId={customerId} customerCurrency={customer.currency || "USD"} customerRecordingEnabled={customer.settings?.recordingEnabled ?? false} notify={notify} />
+                <CustomerDid customerId={customerId} customerCurrency={customer.currency || "USD"} customerSettings={customer.settings} customerRecordingEnabled={customer.settings?.recordingEnabled ?? false} notify={notify} />
               )}
               {section === "stats" && <CustomerStats customer={customer} />}
               {section === "cdr" && <CustomerCdr customer={customer} />}
@@ -1628,7 +1629,7 @@ function CustomerPortalPage({
       {selectedCustomerId && <nav className="support-workspace-nav" aria-label="Customer operations">{([['numbers', 'DIDs & Numbers'], ['extensions', 'IP Authentication'], ['normalization', 'Normalization'], ['cdr', 'Call Records'], ['live-calls', 'Live Calls'], ['account', 'Account Settings']] as const).map(([key, label]) => <NavLink key={key} to={`/support/customers/${selectedCustomerId}/${key}`} className={({ isActive }) => isActive ? 'active' : ''}>{label}</NavLink>)}</nav>}
       <DataState loading={resource.loading} error={resource.error} onRetry={resource.reload}>
         {customer && <>
-          {section === "numbers" && <CustomerDid customerId={customer.id} customerCurrency={customer.currency || "USD"} customerRecordingEnabled={customer.settings?.recordingEnabled ?? false} notify={notify} />}
+          {section === "numbers" && <CustomerDid customerId={customer.id} customerCurrency={customer.currency || "USD"} customerSettings={customer.settings} customerRecordingEnabled={customer.settings?.recordingEnabled ?? false} notify={notify} />}
           {section === "extensions" && <CustomerAuth customerId={customer.id} notify={notify} />}
           {section === "normalization" && <CustomerNormalization customer={customer} notify={notify} reloadCustomer={resource.reload} />}
           {section === "cdr" && <CustomerCdr customer={customer} />}
@@ -3836,14 +3837,31 @@ function RoutesTable({
   );
 }
 
+function didDestination(number: CustomerNumber, endpoints: Endpoint[], sipUsers: SipUser[], defaults?: CustomerSettings) {
+  const settings = number.settings;
+  const type = settings?.destinationType || defaults?.defaultDestinationType || "CUSTOMER_ENDPOINT";
+  if (type === "REJECT") return "Reject call";
+  if (type === "EXTERNAL_NUMBER") return settings?.forwardNumber || defaults?.defaultForwardNumber || "Forward number not configured";
+  if (type === "SIP_USER") {
+    const userId = settings?.targetSipUserId || defaults?.defaultTargetSipUserId;
+    const username = settings?.targetSipUser?.username || sipUsers.find((user) => user.id === userId)?.username;
+    return username ? `Extension ${username}` : "Extension not configured";
+  }
+  const endpointId = settings?.primaryEndpointId || defaults?.defaultEndpointId;
+  const endpoint = endpoints.find((item) => item.id === endpointId);
+  return endpoint ? `${endpoint.name} · ${endpoint.host}:${endpoint.port}` : "Endpoint not configured";
+}
+
 function CustomerDid({
   customerId,
   customerCurrency,
+  customerSettings,
   customerRecordingEnabled,
   notify,
 }: {
   customerId: string;
   customerCurrency: string;
+  customerSettings?: CustomerSettings;
   customerRecordingEnabled: boolean;
   notify: (message: string, type?: Toast["type"]) => void;
 }) {
@@ -3996,23 +4014,7 @@ function CustomerDid({
                     </div>
                   </td>}
                   <td>{number.label || "—"}</td>
-                  <td>
-                    {number.settings?.destinationType === "SIP_USER" ? (
-                      <span className="mono">
-                        Ext {number.settings?.targetSipUser?.username || "—"}
-                      </span>
-                    ) : number.settings?.destinationType ===
-                      "CUSTOMER_ENDPOINT" ? (
-                      "Customer endpoint"
-                    ) : number.settings?.destinationType ===
-                      "EXTERNAL_NUMBER" ? (
-                      number.settings?.forwardNumber || "External forward"
-                    ) : number.settings?.destinationType === "REJECT" ? (
-                      "Reject call"
-                    ) : (
-                      number.settings?.destinationType || "Customer default"
-                    )}
-                  </td>
+                  <td>{didDestination(number, endpoints.data || [], sipUsers.data?.users || [], customerSettings)}</td>
                   <td>{number.settings?.callerIdMode || "Inherit"}</td>
                   <td>{number.settings?.failoverNumber || "—"}</td>
                   <td>{number.settings?.channelLimit || "Inherit"}</td>
@@ -4036,7 +4038,7 @@ function CustomerDid({
                       className="button ghost compact"
                       onClick={() => setSelected(number)}
                     >
-                      <Settings2 size={15} /> DID Override
+                      <Settings2 size={15} /> {number.settings ? "DID Override" : "Configure DID"}
                     </button>
                   </td>
                 </tr>
@@ -4403,8 +4405,10 @@ function NumberSettingsDrawer({
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "SUPER_ADMIN";
   const current = number.settings || {};
+  const firstSetup = !number.settings;
   const rateCards = useResource(() => isSuperAdmin ? api.get<RateCard[]>("/rate-cards?type=CUSTOMER") : Promise.resolve([] as RateCard[]), [isSuperAdmin]);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState({
     providerRateCardId: current.providerRateCardId || "",
     destinationType: current.destinationType || "",
@@ -4424,6 +4428,31 @@ function NumberSettingsDrawer({
   });
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (firstSetup && !isSuperAdmin) {
+      setFormError("A SuperAdmin must assign the rate card and complete first-time DID setup before tenant changes can be saved.");
+      return;
+    }
+    if (firstSetup && isSuperAdmin && !form.providerRateCardId) {
+      setFormError("Select a customer rate card for this new DID.");
+      return;
+    }
+    if (firstSetup && !form.destinationType) {
+      setFormError("Select the destination behavior for this new DID.");
+      return;
+    }
+    if (firstSetup && form.destinationType === "CUSTOMER_ENDPOINT" && !form.primaryEndpointId) {
+      setFormError("Select the primary endpoint for this new DID.");
+      return;
+    }
+    if (firstSetup && form.destinationType === "SIP_USER" && !form.targetSipUserId) {
+      setFormError("Select the target SIP extension for this new DID.");
+      return;
+    }
+    if (firstSetup && form.destinationType === "EXTERNAL_NUMBER" && !form.forwardNumber.trim()) {
+      setFormError("Enter the forwarding number for this new DID.");
+      return;
+    }
+    setFormError(null);
     setSaving(true);
     try {
       const cleaned = Object.fromEntries(
@@ -4459,23 +4488,26 @@ function NumberSettingsDrawer({
   return (
     <UiDrawer title={number.inventory.canonicalNumber} eyebrow="DID override" onClose={onClose} className="did-settings-drawer">
         <form className="form-grid drawer-form did-settings-form" onSubmit={submit}>
+          {firstSetup && <p className="full">New DID setup: complete the starred routing fields before saving. A SuperAdmin must assign its rate card.</p>}
+          {formError && <p className="full" role="alert">{formError}</p>}
           {isSuperAdmin && <><div className="full"><span className="eyebrow">1 · Provider rate card</span><p>Override the customer's default inbound sell rate for this DID only. Carrier cost pricing remains separate.</p></div>
-          <Field label="Provider rate card for this DID">
-            <select value={form.providerRateCardId} onChange={(e) => setForm({ ...form, providerRateCardId: e.target.value })}>
-              <option value="">Use customer default rate card</option>
+          <Field label={`Provider rate card for this DID${firstSetup ? " *" : ""}`}>
+            <select required={firstSetup} value={form.providerRateCardId} onChange={(e) => setForm({ ...form, providerRateCardId: e.target.value })}>
+              <option value="">{firstSetup ? "Select a rate card" : "Use customer default rate card"}</option>
               {(rateCards.data || []).filter((card) => card.type === "CUSTOMER" && card.isActive && card.currency === customerCurrency).map((card) => <option key={card.id} value={card.id}>{card.name} · {card.currency} {card.inboundRatePerMinute}/min</option>)}
             </select>
           </Field>
           {form.providerRateCardId && <p className="full">This DID will use the selected card for inbound customer billing. Other DIDs continue using their own card or the customer default.</p>}</>}
           <div className="full"><span className="eyebrow">2 · Destination</span><p>Existing call destination, normalization, caller ID, failover, and recording settings.</p></div>
-          <Field label="Destination behavior">
+          <Field label={`Destination behavior${firstSetup ? " *" : ""}`}>
             <select
+              required={firstSetup}
               value={form.destinationType}
               onChange={(e) =>
                 setForm({ ...form, destinationType: e.target.value })
               }
             >
-              <option value="">Inherit customer default</option>
+              <option value="">{firstSetup ? "Select destination behavior" : "Inherit customer default"}</option>
               <option value="SIP_USER">SIP Extension</option>
               <option value="CUSTOMER_ENDPOINT">Customer endpoint (IP)</option>
               <option value="EXTERNAL_NUMBER">External number (Forward)</option>
@@ -4483,8 +4515,9 @@ function NumberSettingsDrawer({
             </select>
           </Field>
           {form.destinationType === "SIP_USER" ? (
-            <Field label="Target SIP extension">
+            <Field label={`Target SIP extension${firstSetup ? " *" : ""}`}>
               <select
+                required={firstSetup}
                 value={form.targetSipUserId}
                 onChange={(e) =>
                   setForm({ ...form, targetSipUserId: e.target.value })
@@ -4501,14 +4534,15 @@ function NumberSettingsDrawer({
               </select>
             </Field>
           ) : (
-            <Field label="Primary endpoint">
+            <Field label={`Primary endpoint${firstSetup && form.destinationType === "CUSTOMER_ENDPOINT" ? " *" : ""}`}>
               <select
+                required={firstSetup && form.destinationType === "CUSTOMER_ENDPOINT"}
                 value={form.primaryEndpointId}
                 onChange={(e) =>
                   setForm({ ...form, primaryEndpointId: e.target.value })
                 }
               >
-                <option value="">Inherit default</option>
+                <option value="">{firstSetup && form.destinationType === "CUSTOMER_ENDPOINT" ? "Select primary endpoint" : "Inherit default"}</option>
                 {endpoints.map((endpoint) => (
                   <option value={endpoint.id} key={endpoint.id}>
                     {endpoint.name} · {endpoint.host}
@@ -4519,6 +4553,7 @@ function NumberSettingsDrawer({
           )}
           <Field label="Forward number">
             <input
+              required={firstSetup && form.destinationType === "EXTERNAL_NUMBER"}
               value={form.forwardNumber}
               onChange={(e) =>
                 setForm({ ...form, forwardNumber: e.target.value })

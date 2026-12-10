@@ -15,6 +15,10 @@ export type CustomerSettings = {
   defaultEgressProfileId?: string | null;
   defaultOutboundCarrierId?: string | null;
   defaultOutboundCarrierEndpointId?: string | null;
+  defaultDestinationType?: string | null;
+  defaultEndpointId?: string | null;
+  defaultTargetSipUserId?: string | null;
+  defaultForwardNumber?: string | null;
 };
 
 export type Customer = {

@@ -18,6 +18,7 @@ describe('WalletService debt repayment', () => {
         update: jest.fn().mockImplementation(({ data }) => Promise.resolve({
           ...current, fiatBalance: data.fiatBalance,
           creditUsed: data.creditUsed,
+          creditLimit: data.creditLimit ?? current.creditLimit,
         })),
       },
       transaction: { create: jest.fn().mockImplementation(({ data }) => {
@@ -53,5 +54,20 @@ describe('WalletService debt repayment', () => {
     const wallet = await service.topUp('482692', { amount: 50 });
     expect(wallet.fiatBalance.toString()).toBe('51.35');
     expect(created.map((entry) => entry.sourceType)).toEqual(['topup']);
+  });
+
+  it('changes only the credit limit and records the old and new values', async () => {
+    const { service, tx, created } = setup('10', '0');
+    const wallet = await service.adjustWallet('482692', { credit_limit: 25, reason: 'Approved by finance' });
+    expect(wallet.creditLimit.toString()).toBe('25');
+    expect(wallet.fiatBalance.toString()).toBe('10');
+    expect(tx.customerWallet.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ creditLimit: dec('25') }) }));
+    expect(created[0].notes).toContain('Credit limit 0 → 25. Approved by finance');
+  });
+
+  it('requires a reason before changing a credit limit', async () => {
+    const { service, tx } = setup('10', '0');
+    await expect(service.adjustWallet('482692', { credit_limit: 25 })).rejects.toThrow('reason is required');
+    expect(tx.customerWallet.update).not.toHaveBeenCalled();
   });
 });

@@ -244,6 +244,8 @@ export class WalletService {
   }) {
     const signed = [dto.fiat_delta, dto.did_minutes_delta, dto.ob_minutes_delta].some((value) => value !== undefined);
     if (signed && !dto.reason?.trim()) throw new BadRequestException('A reason is required for signed adjustments');
+    if (dto.credit_limit !== undefined && (!Number.isFinite(dto.credit_limit) || dto.credit_limit < 0))
+      throw new BadRequestException('Credit limit must be a non-negative amount');
     if (dto.fiat_delta !== undefined && (dto.fiat_balance !== undefined || dto.topup_amount !== undefined))
       throw new BadRequestException('Choose either fiat_delta, fiat_balance, or topup_amount');
     if (dto.did_minutes_delta !== undefined && dto.did_free_minutes !== undefined)
@@ -260,6 +262,8 @@ export class WalletService {
       await tx.$queryRaw`SELECT id FROM customer_wallets WHERE customer_id = ${customerId} FOR UPDATE`;
       const wallet = await tx.customerWallet.findUnique({ where: { customerId } });
       if (!wallet) throw new NotFoundException(`Wallet not found for customer ${customerId}`);
+      const creditChanged = dto.credit_limit !== undefined && !wallet.creditLimit.equals(dto.credit_limit);
+      if (creditChanged && !dto.reason?.trim()) throw new BadRequestException('A reason is required to change the credit limit');
       const grossCash = dto.fiat_delta !== undefined ? wallet.fiatBalance.plus(dto.fiat_delta)
         : dto.topup_amount !== undefined ? wallet.fiatBalance.plus(dto.topup_amount)
         : dto.fiat_balance !== undefined ? new Prisma.Decimal(dto.fiat_balance) : wallet.fiatBalance;
@@ -286,7 +290,9 @@ export class WalletService {
         fiatDebitAmount: wallet.fiatBalance.minus(grossCash),
         balanceAfter: grossCash,
         status: 'posted',
-        notes: dto.reason?.trim() || (dto.topup_amount ? `Wallet top-up of ${dto.topup_amount}` : 'Admin balance/quota override'),
+        notes: creditChanged
+          ? `Credit limit ${wallet.creditLimit.toString()} → ${dto.credit_limit}. ${dto.reason!.trim()}`
+          : dto.reason?.trim() || (dto.topup_amount ? `Wallet top-up of ${dto.topup_amount}` : 'Admin balance/quota override'),
       } });
       if (repayment.greaterThan(0)) await tx.transaction.create({ data: {
         customerId, sourceType: 'credit_repayment', currency: updated.currency,

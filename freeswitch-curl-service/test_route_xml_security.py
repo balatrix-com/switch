@@ -1,9 +1,11 @@
 import importlib
+import io
 import os
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
 from xml.etree import ElementTree
 
 
@@ -17,6 +19,96 @@ with patch.dict(sys.modules, linux_modules), patch("psycopg2.pool.ThreadedConnec
 
 
 class RouteXmlSecurityTests(unittest.TestCase):
+    def test_ip_authenticated_identity_ignores_caller_controlled_from_user(self):
+        source = {"customer_id": "tenant-a", "profile_id": None}
+        with patch.object(route_server, "customer_source_identity", return_value=source), \
+             patch.object(route_server, "sip_user_identity") as sip_lookup:
+            self.assertEqual(
+                route_server.outbound_customer_identity("203.0.113.10", 5060, None),
+                source,
+            )
+            sip_lookup.assert_not_called()
+
+    def test_conflicting_authenticated_sip_user_is_rejected(self):
+        with patch.object(route_server, "customer_source_identity", return_value={"customer_id": "tenant-a"}), \
+             patch.object(route_server, "sip_user_identity", return_value={"customer_id": "tenant-b"}):
+            with self.assertRaises(LookupError):
+                route_server.outbound_customer_identity("203.0.113.10", 5060, "user-b")
+
+    def test_cli_candidates_match_nanp_did_without_country_prefix(self):
+        self.assertIn(
+            "4372905077", route_server.outbound_cli_candidates("+14372905077")
+        )
+        self.assertEqual(route_server.outbound_cli_candidates("anonymous"), ())
+
+    def test_override_checks_presented_cli_not_internal_extension(self):
+        self.assertEqual(
+            route_server.effective_outbound_cli(
+                {"caller_id_mode": "OVERRIDE", "caller_id_number": "4372905077"},
+                "1001", "6477481444",
+            ),
+            "4372905077",
+        )
+        self.assertEqual(
+            route_server.effective_outbound_cli(
+                {"caller_id_mode": "STRIP_ADD", "caller_id_strip_prefix": "+1",
+                 "caller_id_add_prefix": ""},
+                "+14372905077", "6477481444",
+            ),
+            "4372905077",
+        )
+
+    def test_customer_cli_lookup_requires_active_assignment_for_same_customer(self):
+        pool = MagicMock()
+        connection = pool.getconn.return_value
+        cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.fetchone.return_value = (1,)
+        self.assertTrue(route_server.customer_owns_outbound_cli(
+            pool, "tenant-a", "+14372905077"
+        ))
+        query, params = cursor.execute.call_args.args
+        self.assertIn("number.customer_id = %s", query)
+        self.assertIn("number.status = 'ACTIVE'", query)
+        self.assertIn("inventory.status = 'ASSIGNED'", query)
+        self.assertEqual(params[0], "tenant-a")
+        self.assertIn("4372905077", params[1])
+        pool.putconn.assert_called_once_with(connection)
+
+    def test_outbound_cli_rejection_has_no_bridge_and_records_cdr(self):
+        body = urlencode({
+            "section": "dialplan",
+            "Caller-Destination-Number": "6477481444",
+            "Caller-Caller-ID-Number": "+14372905077",
+            "variable_sip_h_X-Source-IP": "203.0.113.10",
+            "variable_sip_h_X-Source-Port": "5060",
+            "variable_sip_h_X-Call-Direction": "outbound",
+            "variable_uuid": "session-test-123",
+        }).encode()
+        handler = route_server.RouteHandler.__new__(route_server.RouteHandler)
+        handler.path = "/"
+        handler.headers = {"Content-Length": str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        handler.respond_xml = MagicMock()
+        route = {
+            "id": "route-a", "file_name": None, "xml_content": "<document/>",
+            "carrier_id": "carrier-a", "carrier_endpoint_id": None,
+            "caller_id_mode": "PASSTHROUGH",
+        }
+        with patch.object(route_server, "outbound_customer_identity", return_value={"customer_id": "tenant-a", "profile_id": None}), \
+             patch.object(route_server, "find_outbound_xml", return_value=route), \
+             patch.object(route_server, "customer_owns_outbound_cli", return_value=False), \
+             patch.object(route_server, "record_admission_rejection") as record, \
+             patch.object(route_server, "read_xml", return_value="<document/>"), \
+             patch.object(route_server, "inject_billing_carrier", return_value="<document/>"), \
+             patch.object(route_server, "admit") as admission:
+            handler.do_POST()
+        xml = handler.respond_xml.call_args.args[0]
+        self.assertIn("CALLER_ID_NOT_ASSIGNED", xml)
+        self.assertIn("proto_specific_hangup_cause=sip:403", xml)
+        self.assertNotIn('application="bridge"', xml)
+        self.assertEqual(record.call_args.kwargs["customer_id"], "tenant-a")
+        admission.assert_not_called()
+
     def test_action_escapes_attribute_breakout(self):
         hostile = 'effective_caller_id_number=x"/><action application="hangup" data="x'
         action = route_server.xml_action("set", hostile)

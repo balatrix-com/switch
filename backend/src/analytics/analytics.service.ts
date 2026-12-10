@@ -8,6 +8,10 @@ type AggregateRow = {
   billsec: bigint; revenue: Prisma.Decimal | null; carrierCost: Prisma.Decimal | null;
   foreignCostCalls: bigint;
 };
+type SummaryRow = AggregateRow & {
+  inbound: bigint; outbound: bigint; ratingRated: bigint;
+  ratingPending: bigint; ratingNeedsAttention: bigint;
+};
 type GroupRow = AggregateRow & { key: string; name: string | null; currency?: string };
 type SeriesRow = { day: string; total: bigint; answered: bigint };
 type MoneyRow = { currency: string; revenue: Prisma.Decimal | null; carrierCost: Prisma.Decimal | null; foreignCostCalls: bigint };
@@ -63,13 +67,21 @@ export class AnalyticsService {
     const didWhere = Prisma.sql`WHERE ${Prisma.join([...conditions, Prisma.sql`cdr.direction = 'INBOUND'`], ' AND ')}`;
 
     const [summaryRows, seriesRows, didRows, tenantRows, carrierRows, moneyRows] = await Promise.all([
-      this.prisma.$queryRaw<AggregateRow[]>(Prisma.sql`SELECT ${aggregate} FROM cdr ${where}`),
+      this.prisma.$queryRaw<SummaryRow[]>(Prisma.sql`
+        SELECT ${aggregate},
+          COUNT(*) FILTER (WHERE cdr.direction = 'INBOUND')::bigint AS inbound,
+          COUNT(*) FILTER (WHERE cdr.direction = 'OUTBOUND')::bigint AS outbound,
+          COUNT(*) FILTER (WHERE cdr.rating_status = 'RATED')::bigint AS "ratingRated",
+          COUNT(*) FILTER (WHERE cdr.rating_status IN ('PENDING', 'PROCESSING'))::bigint AS "ratingPending",
+          COUNT(*) FILTER (WHERE cdr.rating_status IN ('ERROR', 'REVIEW'))::bigint AS "ratingNeedsAttention"
+        FROM cdr ${where}
+      `),
       this.prisma.$queryRaw<SeriesRow[]>(Prisma.sql`
         SELECT to_char(cdr.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
           COUNT(*)::bigint AS total, COUNT(*) FILTER (WHERE cdr.answered)::bigint AS answered
         FROM cdr ${where} GROUP BY 1 ORDER BY 1
       `),
-      this.prisma.$queryRaw<GroupRow[]>(Prisma.sql`
+      query.direction === 'OUTBOUND' ? Promise.resolve([] as GroupRow[]) : this.prisma.$queryRaw<GroupRow[]>(Prisma.sql`
         SELECT COALESCE(inventory.canonical_number, NULLIF(cdr.destination_number, ''), 'Unknown') AS key,
           COALESCE(inventory.canonical_number, NULLIF(cdr.destination_number, ''), 'Unknown') AS name,
           ${aggregate}
@@ -109,9 +121,10 @@ export class AnalyticsService {
       series.push({ day, ...(dayCounts.get(day) ?? { total: 0, answered: 0 }) });
       cursor.setUTCDate(cursor.getUTCDate() + 1);
     }
+    const summary = summaryRows[0] ?? { total: 0n, answered: 0n, unanswered: 0n, busy: 0n, failed: 0n, billsec: 0n, revenue: null, carrierCost: null, foreignCostCalls: 0n, inbound: 0n, outbound: 0n, ratingRated: 0n, ratingPending: 0n, ratingNeedsAttention: 0n };
     const result = {
       range: { from: from.toISOString(), to: to.toISOString(), direction: query.direction ?? 'ALL' },
-      summary: shape(summaryRows[0] ?? { total: 0n, answered: 0n, unanswered: 0n, busy: 0n, failed: 0n, billsec: 0n, revenue: null, carrierCost: null, foreignCostCalls: 0n }),
+      summary: { ...shape(summary), inbound: Number(summary.inbound), outbound: Number(summary.outbound), ratingRated: Number(summary.ratingRated), ratingPending: Number(summary.ratingPending), ratingNeedsAttention: Number(summary.ratingNeedsAttention) },
       money,
       series,
       dids: didRows.map((row) => ({ key: row.key, name: row.name, ...shape(row) })),

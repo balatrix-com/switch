@@ -363,7 +363,7 @@ function AdjustWalletModal({
   const currentCreditUsed = Number(currentWallet.credit_used || 0);
   const currentTotal = currentFiat + currentCredit - currentCreditUsed;
 
-  const [mode, setMode] = useState<"topup" | "override">("topup");
+  const [mode, setMode] = useState<"topup" | "credit" | "override">("topup");
   const [overrideMode, setOverrideMode] = useState<"change" | "absolute">("change");
   const [cashDelta, setCashDelta] = useState("");
   const [didDelta, setDidDelta] = useState("");
@@ -450,6 +450,29 @@ function AdjustWalletModal({
     }
   };
 
+  const handleCreditSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const nextLimit = Number(creditLimit);
+    if (!Number.isFinite(nextLimit) || nextLimit < 0 || !adjustmentReason.trim() || nextLimit === currentCredit) {
+      notify?.("Enter a different non-negative credit limit and a reason", "error");
+      return;
+    }
+    setSaving(true);
+    try {
+      const saved = await api.patch<CustomerWallet>(`/wallets/${customer.id}`, {
+        credit_limit: nextLimit,
+        reason: adjustmentReason.trim(),
+      });
+      notify?.("Credit limit updated; cash balance was not changed", "success");
+      onSaved(saved);
+      onClose();
+    } catch (cause) {
+      notify?.(cause instanceof Error ? cause.message : "Credit limit update failed", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return createPortal(
     <div className="modal-layer" role="presentation">
       <button className="modal-scrim" onClick={onClose} aria-label="Close modal" />
@@ -475,6 +498,16 @@ function AdjustWalletModal({
           >
             <Coins size={14} />
             <span>Top Up Cash (Incremental)</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "credit"}
+            className={`segmented-tab ${mode === "credit" ? "active" : ""}`}
+            onClick={() => setMode("credit")}
+          >
+            <CreditCard size={14} />
+            <span>Adjust Credit Limit</span>
           </button>
           <button
             type="button"
@@ -576,6 +609,14 @@ function AdjustWalletModal({
                 <span>Deposit ${topupNum > 0 ? topupNum.toFixed(2) : "0.00"}</span>
               </button>
             </div>
+          </form>
+        ) : mode === "credit" ? (
+          <form className="modal-form-flow" onSubmit={handleCreditSubmit}>
+            <p>Current credit limit: <strong>{money(currentCredit, currency)}</strong>. This changes the borrowing limit only; it does not add cash or erase used credit.</p>
+            <label className="field"><span>New credit limit ({currency}) *</span><input type="number" step="0.01" min="0" required value={creditLimit} onChange={(e) => setCreditLimit(e.target.value)} /></label>
+            <label className="field"><span>Reason for credit-limit change *</span><input required maxLength={255} value={adjustmentReason} onChange={(e) => setAdjustmentReason(e.target.value)} placeholder="Approved credit-line change" /></label>
+            <p>New available purchasing power: <strong>{money(currentFiat + (Number(creditLimit) || 0) - currentCreditUsed, currency)}</strong></p>
+            <div className="form-actions full"><button type="button" className="button secondary" onClick={onClose}>Cancel</button><button type="submit" className="button primary" disabled={saving || !creditLimit.trim() || Number(creditLimit) === currentCredit}>{saving && <LoaderCircle className="spin" size={16} />} Save Credit Limit</button></div>
           </form>
         ) : (
           <form className="form-grid" onSubmit={handleOverrideSubmit}>
