@@ -81,7 +81,13 @@ def resolve_monitor_sip_endpoint(override: str | None = None) -> str:
     return "127.0.0.1:5060"
 
 
-KAMAILIO_HOST = resolve_monitor_sip_endpoint()
+def resolve_outbound_bridge_endpoint() -> str:
+    """Use the configured Kamailio bridge, never a host from another switch."""
+    endpoint = os.getenv("KAMAILIO_HOST", "").strip()
+    match = re.fullmatch(r"([A-Za-z0-9.-]+):(\d{1,5})", endpoint)
+    if not match or not 1 <= int(match.group(2)) <= 65535:
+        raise ValueError("Set KAMAILIO_HOST to the local Kamailio host:port (for example 10.10.0.120:5070)")
+    return endpoint
 ESL = EslClient(
     os.getenv("ESL_HOST", "127.0.0.1"),
     int(os.getenv("ESL_PORT", "8021")),
@@ -937,7 +943,7 @@ def find_outbound_xml(
                     ),
                     xml_action(
                         "bridge",
-                        f"sofia/internal/{egress_number}@10.30.0.61:5070",
+                        f"sofia/internal/{egress_number}@{resolve_outbound_bridge_endpoint()}",
                     ),
                     xml_action("hangup", "NORMAL_TEMPORARY_FAILURE"),
                 ])

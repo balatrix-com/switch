@@ -19,6 +19,32 @@ with patch.dict(sys.modules, linux_modules), patch("psycopg2.pool.ThreadedConnec
 
 
 class RouteXmlSecurityTests(unittest.TestCase):
+    def test_outbound_bridge_uses_configured_kamailio_endpoint(self):
+        with patch.dict(os.environ, {"KAMAILIO_HOST": "10.10.0.120:5070"}):
+            self.assertEqual(route_server.resolve_outbound_bridge_endpoint(), "10.10.0.120:5070")
+
+    def test_outbound_bridge_rejects_missing_or_invalid_endpoint(self):
+        for endpoint in ("", "10.10.0.120", "10.10.0.120:0", "10.10.0.120:99999", "10.10.0.120:5070;bad"):
+            with self.subTest(endpoint=endpoint), patch.dict(os.environ, {"KAMAILIO_HOST": endpoint}):
+                with self.assertRaises(ValueError):
+                    route_server.resolve_outbound_bridge_endpoint()
+
+    def test_default_outbound_xml_bridges_through_configured_kamailio(self):
+        pool = MagicMock()
+        cursor = pool.getconn.return_value.cursor.return_value.__enter__.return_value
+        cursor.fetchone.side_effect = [None, (
+            "tenant-a", "carrier-a", "endpoint-a", "198.51.100.10", 5060,
+            "UDP", "provider", None, "PASSTHROUGH", None, None, False,
+        )]
+        with patch.dict(os.environ, {"KAMAILIO_HOST": "10.10.0.120:5070"}), \
+             patch.object(route_server, "DB_POOL", pool), \
+             patch.object(route_server.ROUTE_CACHE, "get", return_value=route_server._CACHE_MISS), \
+             patch.object(route_server.ROUTE_CACHE, "set"):
+            result = route_server.find_outbound_xml("tenant-a", "6477481444")
+        self.assertIn("sofia/internal/6477481444@10.10.0.120:5070", result["xml_content"])
+        self.assertIn("sip:6477481444@198.51.100.10:5060", result["xml_content"])
+        self.assertNotIn("10.30.0.61", result["xml_content"])
+
     def test_ip_authenticated_identity_ignores_caller_controlled_from_user(self):
         source = {"customer_id": "tenant-a", "profile_id": None}
         with patch.object(route_server, "customer_source_identity", return_value=source), \
